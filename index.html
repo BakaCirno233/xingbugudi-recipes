@@ -90,6 +90,12 @@
   .desc.extra { margin-top: 4px; color: #5a5f52; }
   .checkline { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink); }
   .checkline input { width: auto; accent-color: var(--green); }
+  .fix-field { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--muted); }
+  #fixIngs { display: flex; flex-direction: column; gap: 6px; }
+  .ing-row { display: flex; gap: 6px; align-items: center; }
+  .ing-row .ing-text { flex: 1 1 auto; min-width: 0; }
+  .ing-row .ing-need { flex: 0 0 112px; width: 112px; }
+  .ing-row .ing-del { flex: 0 0 auto; padding: 6px 10px; }
   .fix-btn { margin-top: 4px; align-self: flex-start; }
   .modal { position: fixed; inset: 0; z-index: 20; background: rgba(30, 25, 15, .35); display: flex; align-items: center; justify-content: center; padding: 16px; }
   .modal[hidden] { display: none; }
@@ -297,7 +303,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = __XBG_DATA
   function ingText(ings) {
     return (ings || []).map(function (i) { return i.names.join('/'); }).join('+');
   }
-  function parseIng(text) {
+  function slotsFromText(text) {
     return String(text || '').split('+').map(function (slot) {
       return { names: slot.split('/').map(function (s) { return s.trim(); }).filter(Boolean) };
     }).filter(function (i) { return i.names.length; });
@@ -305,6 +311,18 @@ if (typeof module !== 'undefined' && module.exports) module.exports = __XBG_DATA
   function resolve(r) {
     var c = state.corrections[r.name];
     if (!c) return r;
+    var ings;
+    if (Array.isArray(c.ingredients)) {
+      ings = c.ingredients.map(function (x) {
+        var text = typeof x === 'string' ? x : (x && x.text) || '';
+        return {
+          names: text.split('/').map(function (s) { return s.trim(); }).filter(Boolean),
+          need: x && x.need ? x.need : undefined
+        };
+      }).filter(function (i) { return i.names.length; });
+    } else {
+      ings = slotsFromText(c.ingredientsText);
+    }
     return {
       no: r.no, name: r.name,
       type: c.section || r.type,
@@ -319,7 +337,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = __XBG_DATA
       desc: r.desc,
       extra: c.extra || '',
       verified: !!c.verified,
-      ingredients: parseIng(c.ingredientsText),
+      ingredients: ings,
       corrected: true
     };
   }
@@ -407,6 +425,32 @@ if (typeof module !== 'undefined' && module.exports) module.exports = __XBG_DATA
   /* ---------- 纠错弹窗 ---------- */
   var editing = null;
 
+  function ingRowHtml(text, need) {
+    return '<div class="ing-row">' +
+      '<input class="ing-text" placeholder="食材，如 海鲜" value="' + esc(text || '') + '">' +
+      '<select class="ing-need">' +
+        '<option value="">不限</option>' +
+        '<option value="A"' + (need === 'A' ? ' selected' : '') + '>A（紫）</option>' +
+        '<option value="S"' + (need === 'S' ? ' selected' : '') + '>S（金）</option>' +
+      '</select>' +
+      '<button class="plain ing-del" type="button" title="删掉这一格">×</button>' +
+      '</div>';
+  }
+  function renderIngRows(ings) {
+    $('#fixIngs').innerHTML = (ings || []).map(function (i) {
+      return ingRowHtml(i.names.join('/'), i.need || '');
+    }).join('') || ingRowHtml('', '');
+  }
+  function readIngRows() {
+    var rows = [];
+    document.querySelectorAll('#fixIngs .ing-row').forEach(function (row) {
+      var text = row.querySelector('.ing-text').value.trim();
+      if (!text) return;
+      rows.push({ text: text, need: row.querySelector('.ing-need').value || null });
+    });
+    return rows;
+  }
+
   function openFix(name) {
     var raw = rawByName(name);
     if (!raw) return;
@@ -414,7 +458,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = __XBG_DATA
     editing = name;
     $('#fixTitle').textContent = '纠错 · ' + name;
     $('#fixSection').value = r.type || '简单';
-    $('#fixIng').value = ingText(r.ingredients);
+    renderIngRows(r.ingredients);
     $('#fixKitchen').value = r.kitchen || '';
     $('#fixStrength').value = r.strength != null ? r.strength : '';
     $('#fixBuff').value = r.buff || '';
@@ -422,7 +466,8 @@ if (typeof module !== 'undefined' && module.exports) module.exports = __XBG_DATA
     $('#fixExtra').value = r.extra || '';
     $('#fixVerified').checked = !!r.verified;
     $('#fixModal').hidden = false;
-    $('#fixIng').focus();
+    var first = $('#fixIngs .ing-text');
+    if (first) first.focus();
   }
   function closeFix() {
     editing = null;
@@ -431,9 +476,11 @@ if (typeof module !== 'undefined' && module.exports) module.exports = __XBG_DATA
   function saveFix() {
     var raw = rawByName(editing);
     if (!raw) return;
+    var ings = readIngRows();
     var c = {
       section: $('#fixSection').value,
-      ingredientsText: $('#fixIng').value.trim(),
+      ingredients: ings,
+      ingredientsText: ings.map(function (i) { return i.text; }).join('+'),
       kitchen: $('#fixKitchen').value || null,
       strength: $('#fixStrength').value === '' ? null : Number($('#fixStrength').value),
       buff: $('#fixBuff').value.trim() || null,
@@ -441,8 +488,14 @@ if (typeof module !== 'undefined' && module.exports) module.exports = __XBG_DATA
       extra: $('#fixExtra').value.trim(),
       verified: $('#fixVerified').checked
     };
+    var rawIngs = (raw.ingredients || []).map(function (i) {
+      return { text: i.names.join('/'), need: i.need || '' };
+    });
+    var sameIngs = rawIngs.length === ings.length && rawIngs.every(function (x, i) {
+      return x.text === ings[i].text && x.need === (ings[i].need || '');
+    });
     var same = c.section === (raw.type || '') &&
-      c.ingredientsText === ingText(raw.ingredients) &&
+      sameIngs &&
       (c.kitchen || '') === (raw.kitchen || '') &&
       (c.strength == null ? '' : String(c.strength)) === (raw.strength == null ? '' : String(raw.strength)) &&
       (c.buff || '') === (raw.buff || '') &&
@@ -494,6 +547,13 @@ if (typeof module !== 'undefined' && module.exports) module.exports = __XBG_DATA
     $('#fixCancel').addEventListener('click', closeFix);
     $('#fixRestore').addEventListener('click', restoreFix);
     $('#fixSave').addEventListener('click', saveFix);
+    $('#fixAddSlot').addEventListener('click', function () {
+      $('#fixIngs').insertAdjacentHTML('beforeend', ingRowHtml('', ''));
+    });
+    $('#fixIngs').addEventListener('click', function (ev) {
+      var del = ev.target.closest('.ing-del');
+      if (del) del.closest('.ing-row').remove();
+    });
     $('#fixModal').addEventListener('click', function (ev) {
       if (ev.target === this) closeFix();
     });
